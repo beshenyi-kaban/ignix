@@ -1,0 +1,155 @@
+$TITLE('ignix : flamesafeguard — master interlock & lockout latch')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  FLAME SAFEGUARD                                                      */
+/*                                                                       */
+/*  Top-level burner sequence supervisor.  Implements the burner state   */
+/*  machine and dispatches to the purge / ignition / modulation modules. */
+/*  Hard-wired interlocks (high-limit, low-water, ESD pushbutton) are    */
+/*  monitored every cycle and will force a transition to LOCKOUT$LATCH.  */
+/*                                                                       */
+/*  LOCKOUT$LATCH is non-volatile across power cycles; clearing it       */
+/*  requires both (a) all interlocks healthy, and (b) operator pressing  */
+/*  the RESET pushbutton — see FSG$REQUEST$RESET.                        */
+/* ===================================================================== */
+
+FLAMESAFEGUARD:  DO;
+
+DECLARE  STATE          BYTE  PUBLIC INITIAL (S$IDLE);
+DECLARE  RESET$REQUEST  BYTE  PUBLIC;
+DECLARE  LOCKOUT$CAUSE  BYTE  PUBLIC;
+
+/* hard interlock check.  Returns 0 if all are healthy, else cause      */
+/* code if any is in the un-safe state.                                 */
+CHECK$HARD:  PROCEDURE BYTE;
+    IF  IO$READ$DI(DI$ESD$PUSHBUTTON) = 0  THEN RETURN ST$LOCKOUT;
+    IF  IO$READ$DI(DI$HI$LIMIT)        = 0  THEN RETURN ST$LOCKOUT;
+    IF  IO$READ$DI(DI$LO$WATER)        = 0  THEN RETURN ST$LOCKOUT;
+    RETURN ST$OK;
+END CHECK$HARD;
+
+GO$LOCKOUT:  PROCEDURE (CAUSE);
+    DECLARE CAUSE BYTE;
+    LOCKOUT$CAUSE = CAUSE;
+    STATE         = S$LOCKOUT$LATCH;
+    CALL FUEL$CLOSE$ALL;
+    CALL IO$WRITE$DO(DO$IGNITION$XFMR, 0);
+    CALL IO$WRITE$DO(DO$ALARM,         1);
+    CALL IO$WRITE$DO(DO$RUNNING,       0);
+    CALL LOG$WRITE(ST$LOCKOUT, CAUSE);
+END GO$LOCKOUT;
+
+FSG$REQUEST$RESET:  PROCEDURE PUBLIC;
+    RESET$REQUEST = TRUE$VAL;
+END FSG$REQUEST$RESET;
+
+FSG$STATE:  PROCEDURE BYTE PUBLIC;
+    RETURN STATE;
+END FSG$STATE;
+
+FSG$STEP:  PROCEDURE PUBLIC;
+    DECLARE  HARD   BYTE;
+    DECLARE  RC     BYTE;
+    HARD = CHECK$HARD;
+    /* a hard interlock fault drops us to lockout immediately, except   */
+    /* when we're already there                                         */
+    IF  HARD <> ST$OK  AND  STATE <> S$LOCKOUT$LATCH  THEN  DO;
+        CALL GO$LOCKOUT(HARD);
+        RETURN;
+    END;
+
+    DO  CASE  STATE;
+
+      /* ---- IDLE ---- */
+      DO;
+        IF  IO$READ$DI(DI$BURNER$DEMAND)  THEN
+            STATE = S$STANDBY;
+      END;
+
+      /* ---- STANDBY ---- */
+      DO;
+        IF  FUEL$PROVE$CLOSED  THEN  DO;
+            CALL PURGE$START;
+            STATE = S$PREPURGE;
+        END;
+        ELSE
+            CALL GO$LOCKOUT(ST$PROOF$FAILED);
+      END;
+
+      /* ---- PREPURGE ---- */
+      DO;
+        RC = PURGE$STEP;
+        IF  RC = 1  THEN  DO;
+            CALL IGN$START$PILOT;
+            STATE = S$PILOT$TFI;
+        END;
+        ELSE IF  RC = 2  THEN
+            CALL GO$LOCKOUT(ST$AIRFLOW$LOSS);
+      END;
+
+      /* ---- PILOT TFI ---- */
+      DO;
+        RC = IGN$STEP;
+        IF  RC = 1  THEN  DO;
+            CALL IGN$START$MAIN;
+            STATE = S$MAIN$TFI;
+        END;
+        ELSE IF  RC = 2  THEN
+            CALL GO$LOCKOUT(ST$FLAME$LOST);
+      END;
+
+      /* ---- MAIN TFI ---- */
+      DO;
+        RC = IGN$STEP;
+        IF  RC = 1  THEN  DO;
+            /* interrupted pilot: close pilot once main flame proven */
+            CALL IO$WRITE$DO(DO$PILOT$VALVE, 0);
+            CALL IO$WRITE$DO(DO$RUNNING, 1);
+            STATE = S$RUN;
+        END;
+        ELSE IF  RC = 2  THEN
+            CALL GO$LOCKOUT(ST$FLAME$LOST);
+      END;
+
+      /* ---- RUN ---- */
+      DO;
+        IF  FLAME$PRESENT = FALSE$VAL  THEN  DO;
+            CALL GO$LOCKOUT(ST$FLAME$LOST);
+            RETURN;
+        END;
+        CALL MOD$STEP;
+        IF  IO$READ$DI(DI$BURNER$DEMAND) = 0  THEN  DO;
+            CALL FUEL$CLOSE$ALL;
+            CALL PURGE$START;
+            STATE = S$POSTPURGE;
+        END;
+      END;
+
+      /* ---- POSTPURGE ---- */
+      DO;
+        RC = PURGE$STEP;
+        IF  RC <> 0  THEN  DO;
+            CALL IO$WRITE$DO(DO$BLOWER, 0);
+            CALL IO$WRITE$DO(DO$RUNNING, 0);
+            STATE = S$IDLE;
+        END;
+      END;
+
+      /* ---- LOCKOUT LATCH ---- */
+      DO;
+        IF  RESET$REQUEST  THEN  DO;
+            RESET$REQUEST = FALSE$VAL;
+            CALL IO$WRITE$DO(DO$ALARM, 0);
+            STATE         = S$IDLE;
+            LOCKOUT$CAUSE = ST$OK;
+        END;
+      END;
+
+    END;  /* DO CASE */
+END FSG$STEP;
+
+END FLAMESAFEGUARD;

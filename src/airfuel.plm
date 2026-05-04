@@ -1,0 +1,47 @@
+$TITLE('ignix : airfuel — air/fuel cam interpolation')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  AIRFUEL                                                              */
+/*                                                                       */
+/*  Implements the commissioned air/fuel "cam" — a piecewise-linear      */
+/*  curve mapping fuel-valve command (0..4095 counts) to the matching    */
+/*  air-damper command.  The 11-point table below was captured during    */
+/*  combustion tuning at 5 % O2 dry across the firing range.             */
+/*                                                                       */
+/*  At runtime AF$LOOKUP$AIR(fuel) interpolates linearly between table   */
+/*  break-points to produce the corresponding air command.               */
+/* ===================================================================== */
+
+AIRFUEL:  DO;
+
+/* fuel break-points (counts), monotonically non-decreasing             */
+DECLARE  CAM$FUEL  (11) WORD DATA (
+    0, 410, 819, 1228, 1638, 2047, 2457, 2866, 3276, 3685, 4095);
+/* corresponding air commands (counts) — slightly excess-air biased     */
+DECLARE  CAM$AIR   (11) WORD DATA (
+    300, 500, 850, 1180, 1520, 1900, 2300, 2750, 3200, 3650, 4095);
+
+AF$LOOKUP$AIR:  PROCEDURE (FUEL$CMD) WORD PUBLIC;
+    DECLARE  FUEL$CMD   WORD;
+    DECLARE  I          BYTE;
+    DECLARE  X0, X1     WORD;
+    DECLARE  Y0, Y1     WORD;
+    DECLARE  NUM, DEN   WORD;
+    IF  FUEL$CMD <= CAM$FUEL(0)   THEN RETURN CAM$AIR(0);
+    IF  FUEL$CMD >= CAM$FUEL(10)  THEN RETURN CAM$AIR(10);
+    I = 0;
+    DO WHILE FUEL$CMD > CAM$FUEL(I + 1);
+        I = I + 1;
+    END;
+    X0 = CAM$FUEL(I);     X1 = CAM$FUEL(I + 1);
+    Y0 = CAM$AIR(I);      Y1 = CAM$AIR(I + 1);
+    DEN = X1 - X0;
+    NUM = (FUEL$CMD - X0) * (Y1 - Y0);
+    RETURN Y0 + (NUM / DEN);
+END AF$LOOKUP$AIR;
+
+END AIRFUEL;

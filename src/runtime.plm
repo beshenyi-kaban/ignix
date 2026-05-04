@@ -1,0 +1,83 @@
+$TITLE('ignix : runtime — tick clock, soft timers, deadlines')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$LIST
+
+/* ===================================================================== */
+/*  RUNTIME                                                              */
+/*                                                                       */
+/*  Provides the system tick (10 ms via Timer 2 ISR), 32-bit monotonic   */
+/*  tick counter, busy-wait delay, and one-shot soft timers used by all  */
+/*  sequence modules.                                                    */
+/*                                                                       */
+/*  All public procedures are reentrant w.r.t. the tick ISR provided     */
+/*  the caller does not hold an interrupt-disable across them.           */
+/* ===================================================================== */
+
+RUNTIME:  DO;
+
+DECLARE  TICKS$LO    WORD PUBLIC;
+DECLARE  TICKS$HI    WORD PUBLIC;
+
+/* ---- tick ISR: invoked from the 100 Hz hardware timer -------------- */
+/*  Increments the 32-bit tick counter.  Writers in main context read   */
+/*  the pair as (HI, LO) — readers must therefore re-read on rollover.  */
+TIMER2$ISR:  PROCEDURE INTERRUPT 56 PUBLIC;
+    TICKS$LO = TICKS$LO + 1;
+    IF  TICKS$LO = 0  THEN
+        TICKS$HI = TICKS$HI + 1;
+END TIMER2$ISR;
+
+RT$INIT:  PROCEDURE PUBLIC;
+    TICKS$LO = 0;
+    TICKS$HI = 0;
+    /* Program Timer 2 for 10 ms periodic, gate enabled, mode 2 */
+    OUTPUT(0FF56H) = 34H;       /* control word                         */
+    OUTPUT(0FF52H) = LOW(20000);
+    OUTPUT(0FF52H) = HIGH(20000);
+    /* Unmask IRQ in 8259 master, vector already loaded by CRT */
+    OUTPUT(021H)   = INPUT(021H) AND NOT 04H;
+END RT$INIT;
+
+RT$TICKS:  PROCEDURE WORD PUBLIC;
+    /* Single-word read: byte-atomic on 8086 word-aligned access.       */
+    RETURN TICKS$LO;
+END RT$TICKS;
+
+RT$TICKS$HI:  PROCEDURE WORD PUBLIC;
+    RETURN TICKS$HI;
+END RT$TICKS$HI;
+
+/* Busy-wait delay.  Should be used only from initialisation; the       */
+/* sequence modules use armed soft timers instead.                      */
+RT$DELAY$MS:  PROCEDURE (MS) PUBLIC;
+    DECLARE  MS    WORD;
+    DECLARE  END$T WORD;
+    END$T = TICKS$LO + MS$TO$TICKS(MS);
+    DO WHILE TICKS$LO <> END$T;
+    END;
+END RT$DELAY$MS;
+
+/* Arm a soft timer to expire MS milliseconds in the future.            */
+RT$ARM:  PROCEDURE (TP, MS) PUBLIC;
+    DECLARE  TP        POINTER;
+    DECLARE  MS        WORD;
+    DECLARE  T BASED TP STRUCTURE (DEADLINE WORD, ACTIVE BYTE);
+    T.DEADLINE = TICKS$LO + MS$TO$TICKS(MS);
+    T.ACTIVE   = TRUE$VAL;
+END RT$ARM;
+
+/* TRUE iff an armed timer's deadline has been reached.  Implemented    */
+/* by signed comparison so the test is correct across counter wrap.     */
+RT$EXPIRED:  PROCEDURE (TP) BYTE PUBLIC;
+    DECLARE  TP        POINTER;
+    DECLARE  T BASED TP STRUCTURE (DEADLINE WORD, ACTIVE BYTE);
+    DECLARE  DELTA     INTEGER;
+    IF  T.ACTIVE = FALSE$VAL  THEN RETURN FALSE$VAL;
+    DELTA = T.DEADLINE - TICKS$LO;
+    IF  DELTA > 0  THEN RETURN FALSE$VAL;
+    T.ACTIVE = FALSE$VAL;
+    RETURN TRUE$VAL;
+END RT$EXPIRED;
+
+END RUNTIME;

@@ -1,0 +1,64 @@
+$TITLE('ignix : ignition — pilot & main trial-for-ignition')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  IGNITION                                                             */
+/*                                                                       */
+/*  Pilot Trial For Ignition (PTFI):                                     */
+/*    1. Energise spark transformer.                                     */
+/*    2. Open pilot solenoid.                                            */
+/*    3. Within T$PILOT$TFI$MS, flame must be established (PRESENT=1)    */
+/*       and confirmed for the flame failure response time (FFRT).       */
+/*    4. De-energise spark transformer once flame is proven.             */
+/*                                                                       */
+/*  Main Trial For Ignition (MTFI):                                      */
+/*    1. With pilot proven, open the main SSOV pair.                     */
+/*    2. Within T$MAIN$TFI$MS, flame must remain present.                */
+/*    3. Close pilot (interrupted-pilot operation).                      */
+/* ===================================================================== */
+
+IGNITION:  DO;
+
+DECLARE  TFI$TIMER     STRUCTURE (DEADLINE WORD, ACTIVE BYTE) PUBLIC;
+DECLARE  FFRT$TIMER    STRUCTURE (DEADLINE WORD, ACTIVE BYTE) PUBLIC;
+DECLARE  PHASE         BYTE;        /* 0=idle, 1=pilot, 2=main          */
+
+IGN$START$PILOT:  PROCEDURE PUBLIC;
+    PHASE = 1;
+    CALL IO$WRITE$DO(DO$IGNITION$XFMR, 1);
+    CALL FUEL$OPEN$PILOT;
+    CALL RT$ARM(@TFI$TIMER, T$PILOT$TFI$MS);
+    CALL RT$ARM(@FFRT$TIMER, T$FLAME$RESPONSE$MS);
+END IGN$START$PILOT;
+
+IGN$START$MAIN:  PROCEDURE PUBLIC;
+    PHASE = 2;
+    CALL FUEL$OPEN$MAIN;
+    CALL RT$ARM(@TFI$TIMER, T$MAIN$TFI$MS);
+END IGN$START$MAIN;
+
+/* Returns:                                                              */
+/*   0 = trial in progress                                               */
+/*   1 = flame established, advance                                      */
+/*   2 = trial timed out without flame -> caller must trip               */
+IGN$STEP:  PROCEDURE BYTE PUBLIC;
+    IF  FLAME$PRESENT  THEN  DO;
+        IF  RT$EXPIRED(@FFRT$TIMER)  THEN  DO;
+            /* flame proven for at least FFRT; spark off for pilot phase */
+            IF  PHASE = 1  THEN
+                CALL IO$WRITE$DO(DO$IGNITION$XFMR, 0);
+            RETURN 1;
+        END;
+    END;
+    IF  RT$EXPIRED(@TFI$TIMER)  THEN  DO;
+        CALL IO$WRITE$DO(DO$IGNITION$XFMR, 0);
+        CALL FUEL$CLOSE$ALL;
+        RETURN 2;
+    END;
+    RETURN 0;
+END IGN$STEP;
+
+END IGNITION;

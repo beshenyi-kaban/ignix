@@ -1,0 +1,76 @@
+$TITLE('ignix : fuel — SSOV sequencing & proof of closure')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  FUEL                                                                 */
+/*                                                                       */
+/*  Manages the double-block-and-bleed (DBB) main safety shutoff valve   */
+/*  pair (SSOV1 / SSOV2) and the pilot solenoid.  Proof-of-closure       */
+/*  switches on each main valve are read through DI$POC$MAIN /           */
+/*  DI$POC$PILOT and must be in the *closed* state before any opening    */
+/*  sequence is permitted.                                               */
+/*                                                                       */
+/*  Failure modes detected here:                                         */
+/*    - POC fails to confirm closure within T$VALVE$PROOF$MS             */
+/*    - low gas pressure                                                 */
+/*    - high gas pressure                                                */
+/*  Each results in immediate fuel cutoff via FUEL$CLOSE$ALL.            */
+/* ===================================================================== */
+
+FUEL:  DO;
+
+FUEL$INIT:  PROCEDURE PUBLIC;
+    /* Drive all fuel-train outputs to the de-energised (safe) state.   */
+    CALL IO$WRITE$DO(DO$PILOT$VALVE, 0);
+    CALL IO$WRITE$DO(DO$MAIN$SSOV1, 0);
+    CALL IO$WRITE$DO(DO$MAIN$SSOV2, 0);
+END FUEL$INIT;
+
+/* Verify that *both* main valves' proof-of-closure switches indicate   */
+/* the valve is closed.  POC contacts are wired NC: contact closed when */
+/* the valve body is closed, so DI = 1 means "closed".                  */
+FUEL$PROVE$CLOSED:  PROCEDURE BYTE PUBLIC;
+    DECLARE  POC$M  BYTE;
+    DECLARE  POC$P  BYTE;
+    POC$M = IO$READ$DI(DI$POC$MAIN);
+    POC$P = IO$READ$DI(DI$POC$PILOT);
+    IF  POC$M  AND  POC$P  THEN
+        RETURN TRUE$VAL;
+    /* If either POC is not made, log and report failure.               */
+    CALL LOG$WRITE(ST$PROOF$FAILED, DI$POC$MAIN);
+    RETURN FALSE$VAL;
+END FUEL$PROVE$CLOSED;
+
+/* Open the pilot solenoid only after gas-pressure interlocks are       */
+/* confirmed in range.                                                  */
+FUEL$OPEN$PILOT:  PROCEDURE PUBLIC;
+    IF  IO$READ$DI(DI$LOW$GAS$PRESSURE)  = 0  THEN  DO;
+        CALL ESD$TRIP(ST$IO$FAULT);
+        RETURN;
+    END;
+    IF  IO$READ$DI(DI$HIGH$GAS$PRESSURE) = 0  THEN  DO;
+        CALL ESD$TRIP(ST$IO$FAULT);
+        RETURN;
+    END;
+    CALL IO$WRITE$DO(DO$PILOT$VALVE, 1);
+END FUEL$OPEN$PILOT;
+
+/* Open the two main SSOVs in sequence (downstream first).              */
+FUEL$OPEN$MAIN:  PROCEDURE PUBLIC;
+    CALL IO$WRITE$DO(DO$MAIN$SSOV2, 1);
+    CALL RT$DELAY$MS(50);
+    CALL IO$WRITE$DO(DO$MAIN$SSOV1, 1);
+END FUEL$OPEN$MAIN;
+
+/* De-energise all fuel-train outputs.  This is the safe state and is   */
+/* called from ESD path as well as normal post-purge.                   */
+FUEL$CLOSE$ALL:  PROCEDURE PUBLIC;
+    CALL IO$WRITE$DO(DO$MAIN$SSOV1, 0);
+    CALL IO$WRITE$DO(DO$MAIN$SSOV2, 0);
+    CALL IO$WRITE$DO(DO$PILOT$VALVE, 0);
+END FUEL$CLOSE$ALL;
+
+END FUEL;

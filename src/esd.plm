@@ -1,0 +1,39 @@
+$TITLE('ignix : esd — emergency shutdown handler')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  ESD                                                                  */
+/*                                                                       */
+/*  ESD$TRIP is callable from any context (including from ISRs).  It    */
+/*  forces all fuel-train outputs to the safe (de-energised) state and  */
+/*  records the first trip cause in NV-RAM via LOG$WRITE.  Subsequent   */
+/*  trip causes are also logged but do not overwrite the first cause.   */
+/* ===================================================================== */
+
+ESD:  DO;
+
+DECLARE  FIRST$CAUSE  BYTE  PUBLIC;
+DECLARE  TRIPPED      BYTE  PUBLIC;
+
+ESD$TRIP:  PROCEDURE (CAUSE) PUBLIC;
+    DECLARE  CAUSE  BYTE;
+    /* Fuel cutoff first — must happen even if logging fails.          */
+    CALL IO$WRITE$DO(DO$MAIN$SSOV1, 0);
+    CALL IO$WRITE$DO(DO$MAIN$SSOV2, 0);
+    CALL IO$WRITE$DO(DO$PILOT$VALVE, 0);
+    CALL IO$WRITE$DO(DO$IGNITION$XFMR, 0);
+    CALL IO$WRITE$DO(DO$ALARM, 1);
+    IF  TRIPPED = FALSE$VAL  THEN
+        FIRST$CAUSE = CAUSE;
+    TRIPPED = TRUE$VAL;
+    CALL LOG$WRITE(ST$LOCKOUT, CAUSE);
+END ESD$TRIP;
+
+ESD$LAST$CAUSE:  PROCEDURE BYTE PUBLIC;
+    RETURN FIRST$CAUSE;
+END ESD$LAST$CAUSE;
+
+END ESD;

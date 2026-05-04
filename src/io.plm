@@ -1,0 +1,134 @@
+$TITLE('ignix : io — discrete & analog I/O abstraction')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  IO module                                                            */
+/*                                                                       */
+/*  The BMS-86 backplane carries:                                        */
+/*   - one 16-channel discrete-input card  at 0FF80H..0FF9FH             */
+/*   - one 16-channel discrete-output card at 0FFA0H..0FFBFH (latched)   */
+/*   - one 8-ch  12-bit ADC                at 0FFC0H..0FFCFH             */
+/*   - one 4-ch  12-bit DAC                at 0FFD0H..0FFDFH             */
+/*                                                                       */
+/*  All output writes are also retained in DO$SHADOW so that             */
+/*  IO$READBACK$OK() can compare command vs the card's read-back register*/
+/*  for stuck-bit / open-drive detection.                                */
+/* ===================================================================== */
+
+IO:  DO;
+
+DECLARE  DI$REG       LITERALLY '0FF80H';
+DECLARE  DO$REG       LITERALLY '0FFA0H';
+DECLARE  DO$RBK       LITERALLY '0FFA2H';
+DECLARE  ADC$BASE     LITERALLY '0FFC0H';
+DECLARE  DAC$BASE     LITERALLY '0FFD0H';
+
+DECLARE  DO$SHADOW    WORD PUBLIC;     /* commanded DO state (bitmap)  */
+
+/* debounce state: one byte per DI point */
+DECLARE  DEB$LAST     (16) BYTE;
+DECLARE  DEB$STABLE   (16) BYTE;
+DECLARE  DEB$COUNT    (16) BYTE;
+
+IO$INIT:  PROCEDURE PUBLIC;
+    DECLARE I BYTE;
+    DO$SHADOW = 0;
+    OUTPUT(DO$REG)     = 0;
+    OUTPUT(DO$REG + 1) = 0;
+    /* preset ADC channel-select to ch 0, single-ended, gain = 1 */
+    OUTPUT(ADC$BASE + 1) = 080H;
+    DO I = 0 TO 15;
+        DEB$LAST(I)   = 0;
+        DEB$STABLE(I) = 0;
+        DEB$COUNT(I)  = 0;
+    END;
+END IO$INIT;
+
+/* Read a single discrete input.  PT is the 1-based silkscreen index.   */
+IO$READ$DI:  PROCEDURE (PT) BYTE PUBLIC;
+    DECLARE  PT    BYTE;
+    DECLARE  W     WORD;
+    W = INPUT(DI$REG) OR (INPUT(DI$REG + 1) * 100H);
+    /* Each bit corresponds to one terminal; bit 0 = DI 1.              */
+    IF  (W AND SHL(WORD(1), PT - 1)) <> 0  THEN
+        RETURN TRUE$VAL;
+    RETURN FALSE$VAL;
+END IO$READ$DI;
+
+/* Debounced DI read.  Only returns the new value once the raw level   */
+/* has been stable for at least MS milliseconds.  Until then the prior */
+/* stable value is returned.                                            */
+IO$READ$DI$DEB:  PROCEDURE (PT, MS) BYTE PUBLIC;
+    DECLARE  PT      BYTE;
+    DECLARE  MS      WORD;
+    DECLARE  RAW     BYTE;
+    DECLARE  IDX     BYTE;
+    DECLARE  NEEDED  BYTE;
+    IDX    = PT - 1;
+    RAW    = IO$READ$DI(PT);
+    NEEDED = LOW(MS$TO$TICKS(MS));
+    IF  RAW = DEB$LAST(IDX)  THEN  DO;
+        IF  DEB$COUNT(IDX) < NEEDED  THEN
+            DEB$COUNT(IDX) = DEB$COUNT(IDX) + 1;
+        IF  DEB$COUNT(IDX) >= NEEDED  THEN
+            DEB$STABLE(IDX) = RAW;
+    END;
+    ELSE  DO;
+        DEB$LAST(IDX)  = RAW;
+        DEB$COUNT(IDX) = 0;
+    END;
+    RETURN DEB$STABLE(IDX);
+END IO$READ$DI$DEB;
+
+IO$WRITE$DO:  PROCEDURE (PT, V) PUBLIC;
+    DECLARE  PT    BYTE;
+    DECLARE  V     BYTE;
+    DECLARE  MASK  WORD;
+    MASK = SHL(WORD(1), PT - 1);
+    IF  V <> 0  THEN
+        DO$SHADOW = DO$SHADOW OR  MASK;
+    ELSE
+        DO$SHADOW = DO$SHADOW AND NOT MASK;
+    OUTPUT(DO$REG)     = LOW(DO$SHADOW);
+    OUTPUT(DO$REG + 1) = HIGH(DO$SHADOW);
+END IO$WRITE$DO;
+
+/* Read a 12-bit analog input.  Returns 0..ADC_FULLSCALE.               */
+/* Channel select / start-of-conversion / busy-wait is encapsulated.    */
+IO$READ$AI:  PROCEDURE (PT) WORD PUBLIC;
+    DECLARE  PT      BYTE;
+    DECLARE  STATUS  BYTE;
+    DECLARE  RAW     WORD;
+    OUTPUT(ADC$BASE + 1) = 080H OR (PT - 1);   /* select channel       */
+    OUTPUT(ADC$BASE + 2) = 01H;                /* start conversion     */
+    /* Conversion completes within ~25 us; poll busy bit briefly.       */
+    DO WHILE (INPUT(ADC$BASE + 1) AND 80H) = 0;
+    END;
+    RAW = INPUT(ADC$BASE) OR (INPUT(ADC$BASE + 1) * 100H);
+    RETURN RAW AND 0FFFH;
+END IO$READ$AI;
+
+IO$WRITE$AO:  PROCEDURE (PT, V) PUBLIC;
+    DECLARE  PT    BYTE;
+    DECLARE  V     WORD;
+    DECLARE  CH    BYTE;
+    CH = PT - 1;
+    OUTPUT(DAC$BASE + 2 * CH)     = LOW(V);
+    OUTPUT(DAC$BASE + 2 * CH + 1) = HIGH(V) AND 0FH;
+END IO$WRITE$AO;
+
+/* Compare DO command vs the output card's read-back register.  Returns */
+/* TRUE if every commanded bit is present at the readback (i.e. there   */
+/* are no stuck-low or open-drive failures).                            */
+IO$READBACK$OK:  PROCEDURE BYTE PUBLIC;
+    DECLARE  RBK   WORD;
+    RBK = INPUT(DO$RBK) OR (INPUT(DO$RBK + 1) * 100H);
+    IF  (DO$SHADOW AND RBK) = DO$SHADOW  THEN
+        RETURN TRUE$VAL;
+    RETURN FALSE$VAL;
+END IO$READBACK$OK;
+
+END IO;

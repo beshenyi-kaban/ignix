@@ -1,0 +1,68 @@
+$TITLE('ignix : flame — flame-detector signal conditioning & quality')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  FLAME                                                                */
+/*                                                                       */
+/*  Combines the UV self-checking scanner reading and the IR rod reading */
+/*  into a single "flame quality" figure of merit (0..1023).  Hysteresis */
+/*  is applied around FLAME$ON$THRESHOLD / FLAME$OFF$THRESHOLD so that   */
+/*  marginal flames do not chatter the flame relay.                      */
+/*                                                                       */
+/*  Sampling rate is whatever the main loop dictates (nominally 50 Hz).  */
+/*  A simple first-order low-pass with alpha = 1/8 smooths the signal    */
+/*  before the comparator.                                               */
+/* ===================================================================== */
+
+FLAME:  DO;
+
+DECLARE  Q$FILT     WORD PUBLIC;     /* filtered quality, 0..ADC_FS    */
+DECLARE  PRESENT    BYTE PUBLIC;     /* hysteresis comparator output   */
+DECLARE  LAST$UV    WORD;
+DECLARE  LAST$IR    WORD;
+
+FLAME$INIT:  PROCEDURE PUBLIC;
+    Q$FILT  = 0;
+    PRESENT = FALSE$VAL;
+    LAST$UV = 0;
+    LAST$IR = 0;
+END FLAME$INIT;
+
+/* Combine the UV and IR channels into a single quality figure.         */
+/* The UV scanner is the primary sensor and is weighted 3:1 over the IR */
+/* rectifying rod, which is the cross-check sensor.                     */
+FLAME$SAMPLE:  PROCEDURE PUBLIC;
+    DECLARE  UV     WORD;
+    DECLARE  IR     WORD;
+    DECLARE  COMB   WORD;
+    UV = IO$READ$AI(AI$FLAME$UV);
+    IR = IO$READ$AI(AI$FLAME$IR);
+    LAST$UV = UV;
+    LAST$IR = IR;
+    /* weighted combine: (3*UV + IR) / 4                                */
+    COMB = (UV + UV + UV + IR) / 4;
+    /* first-order IIR: q := q + (x - q) >> 3                           */
+    Q$FILT = Q$FILT + ((COMB - Q$FILT) / 8);
+    /* hysteresis comparator                                            */
+    IF  PRESENT = FALSE$VAL  THEN  DO;
+        IF  Q$FILT > FLAME$ON$THRESHOLD  THEN
+            PRESENT = TRUE$VAL;
+    END;
+    ELSE  DO;
+        IF  Q$FILT < FLAME$OFF$THRESHOLD  THEN
+            PRESENT = FALSE$VAL;
+    END;
+END FLAME$SAMPLE;
+
+FLAME$PRESENT:  PROCEDURE BYTE PUBLIC;
+    RETURN PRESENT;
+END FLAME$PRESENT;
+
+FLAME$QUALITY:  PROCEDURE WORD PUBLIC;
+    RETURN Q$FILT;
+END FLAME$QUALITY;
+
+END FLAME;

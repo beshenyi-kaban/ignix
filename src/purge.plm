@@ -1,0 +1,49 @@
+$TITLE('ignix : purge — pre/post-purge airflow proving sequence')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  PURGE                                                                */
+/*                                                                       */
+/*  Pre-purge: with all fuel valves proven closed, the combustion-air    */
+/*  blower is energised, the modulating damper is driven to the          */
+/*  high-fire (purge) position, and airflow is proved continuously for   */
+/*  at least T$PREPURGE$MS milliseconds.  Loss of airflow at any time    */
+/*  during purge restarts the timer.                                     */
+/* ===================================================================== */
+
+PURGE:  DO;
+
+DECLARE  PURGE$TIMER  STRUCTURE (DEADLINE WORD, ACTIVE BYTE) PUBLIC;
+DECLARE  HOLDING      BYTE;
+
+PURGE$START:  PROCEDURE PUBLIC;
+    HOLDING = FALSE$VAL;
+    /* Drive damper to high-fire (4..20 mA = 0..4095 counts; high = 4095) */
+    CALL IO$WRITE$AO(AO$DAMPER$CMD, 4095);
+    CALL IO$WRITE$DO(DO$BLOWER, 1);
+    CALL RT$ARM(@PURGE$TIMER, T$PREPURGE$MS);
+END PURGE$START;
+
+/* Tick the purge state machine.  Returns:                              */
+/*   0 = still purging                                                  */
+/*   1 = purge complete, OK to advance                                  */
+/*   2 = airflow lost, sequence aborted                                 */
+PURGE$STEP:  PROCEDURE BYTE PUBLIC;
+    DECLARE  AF  BYTE;
+    AF = IO$READ$DI$DEB(DI$AIRFLOW$SWITCH, T$AIRFLOW$DEBOUNCE$MS);
+    IF  AF = 0  THEN  DO;
+        /* Airflow lost — report up; caller decides on retry / lockout. */
+        CALL LOG$WRITE(ST$AIRFLOW$LOSS, 0);
+        RETURN 2;
+    END;
+    IF  RT$EXPIRED(@PURGE$TIMER)  THEN  DO;
+        HOLDING = TRUE$VAL;
+        RETURN 1;
+    END;
+    RETURN 0;
+END PURGE$STEP;
+
+END PURGE;

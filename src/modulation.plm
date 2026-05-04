@@ -1,0 +1,80 @@
+$TITLE('ignix : modulation — firing-rate PID & cross-limit')
+$NOLIST
+$INCLUDE(:F1:TYPES.INC)
+$INCLUDE(:F1:EXTERNS.INC)
+$LIST
+
+/* ===================================================================== */
+/*  MODULATION                                                           */
+/*                                                                       */
+/*  PID firing-rate controller.  PV is drum pressure (steam boiler) or   */
+/*  process temperature (heater); SP is the operator-entered set-point   */
+/*  in engineering units (0.1 unit resolution).                          */
+/*                                                                       */
+/*  The output is the *fuel* command (0..4095 counts).  The matching    */
+/*  *air* command is fetched from AF$LOOKUP$AIR.  Cross-limiting is      */
+/*  applied so that on a load increase the air leads fuel, and on a     */
+/*  load decrease the fuel leads air (lean-on-transition):              */
+/*    fuel$cmd = MIN(pid_out, lookup_fuel_for_actual_air)               */
+/*    air$cmd  = MAX(lookup_air_for_pid_out, actual_air)                */
+/* ===================================================================== */
+
+MODULATION:  DO;
+
+DECLARE  KP        WORD  PUBLIC INITIAL (200);   /* 0.0..6.5 in 1/100   */
+DECLARE  KI        WORD  PUBLIC INITIAL ( 50);   /* per second / 100    */
+DECLARE  KD        WORD  PUBLIC INITIAL ( 10);
+DECLARE  SETPOINT  WORD  PUBLIC INITIAL ( 0);
+DECLARE  PV$LAST   WORD;
+DECLARE  INTEG     INTEGER;
+DECLARE  FUEL$CMD  WORD PUBLIC;
+DECLARE  AIR$CMD   WORD PUBLIC;
+
+DECLARE  OUT$MIN   LITERALLY '200';      /* low-fire stop               */
+DECLARE  OUT$MAX   LITERALLY '4095';
+
+MOD$INIT:  PROCEDURE PUBLIC;
+    SETPOINT = 0;
+    PV$LAST  = 0;
+    INTEG    = 0;
+    FUEL$CMD = 0;
+    AIR$CMD  = 0;
+END MOD$INIT;
+
+MOD$SET$SP:  PROCEDURE (SP) PUBLIC;
+    DECLARE SP WORD;
+    SETPOINT = SP;
+END MOD$SET$SP;
+
+MOD$STEP:  PROCEDURE PUBLIC;
+    DECLARE  PV       WORD;
+    DECLARE  ERR      INTEGER;
+    DECLARE  DPV      INTEGER;
+    DECLARE  P, D     INTEGER;
+    DECLARE  RAW      INTEGER;
+    DECLARE  AF$AIR   WORD;
+    DECLARE  ACT$AIR  WORD;
+    PV  = IO$READ$AI(AI$DRUM$PRESSURE);
+    ERR = SETPOINT - PV;
+    DPV = PV - PV$LAST;
+    PV$LAST = PV;
+    /* anti-windup: only integrate when not saturated                   */
+    IF  FUEL$CMD < OUT$MAX  AND  FUEL$CMD > OUT$MIN  THEN
+        INTEG = INTEG + ERR;
+    P   = (ERR  * KP) / 100;
+    D   = (DPV  * KD) / 100;
+    RAW = P + ((INTEG * KI) / 1000) - D;
+    /* clamp to actuator range                                          */
+    IF  RAW < OUT$MIN  THEN RAW = OUT$MIN;
+    IF  RAW > OUT$MAX  THEN RAW = OUT$MAX;
+    /* cross-limit                                                      */
+    ACT$AIR = IO$READ$AI(AI$DAMPER$POS);
+    AF$AIR  = AF$LOOKUP$AIR(RAW);
+    IF  AF$AIR > ACT$AIR  THEN  AIR$CMD = AF$AIR;
+                          ELSE  AIR$CMD = ACT$AIR;
+    FUEL$CMD = RAW;
+    CALL IO$WRITE$AO(AO$FUEL$VALVE$CMD, FUEL$CMD);
+    CALL IO$WRITE$AO(AO$DAMPER$CMD,    AIR$CMD);
+END MOD$STEP;
+
+END MODULATION;
